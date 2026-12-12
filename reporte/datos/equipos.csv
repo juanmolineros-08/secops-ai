@@ -1,0 +1,3 @@
+equipo,descripcion,cpu,vcpu,simd,ram_gib,so
+PC,VM VirtualBox en portátil (Ryzen 7 5000 sin GPU),AMD Ryzen 7 5000 (virtualizado),6,AVX2,7.8,Ubuntu 24.04
+Universidad,VM del datacenter de la universidad,QEMU Virtual CPU 2.5+ (KVM),8,ninguno (sin AVX/AVX2/FMA),58,Ubuntu 22.04

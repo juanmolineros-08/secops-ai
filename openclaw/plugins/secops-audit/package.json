@@ -1,0 +1,9 @@
+{
+  "name": "secops-audit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Herramienta secops_audit para SecOps AI (OpenClaw).",
+  "peerDependencies": { "openclaw": ">=2026.11.10" },
+  "openclaw": { "extensions": ["./index.js"] }
+}

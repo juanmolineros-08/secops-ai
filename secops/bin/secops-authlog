@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# SecOps AI (solo lectura): resumen de /var/log/auth.log (accesos SSH y sudo).
+# Uso: secops-authlog [N]   (ultimas N lineas relevantes, 1-200, por defecto 30)
+set -euo pipefail
+# PATH fijo (= secure_path): vagrant esta en exempt_group=sudo y root heredaria el PATH del
+# gateway (sin /usr/sbin); ufw usa sysctl por dentro y fallaba.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+N="${1:-30}"
+[[ "$N" =~ ^[0-9]{1,3}$ && "$N" -ge 1 && "$N" -le 200 ]] || { echo "N debe ser 1-200" >&2; exit 2; }
+LOG=$(sudo -n /usr/bin/cat /var/log/auth.log)
+# Se quitan las lineas que generan las propias herramientas secops-* (sudo de nmap/ufw/iptables/cat).
+FILTRO='sudo:.*COMMAND=/usr/(bin/nmap|sbin/ufw|sbin/iptables|bin/cat /var/log/auth.log)|pam_unix\(sudo:session\)'
+REL=$(grep -Ev "$FILTRO" <<<"$LOG" | grep -E 'sshd|sudo:|su:|useradd|passwd' || true)
+echo "== Conteos =="
+echo "SSH aceptados:            $(grep -c 'sshd.*Accepted' <<<"$REL" || true)"
+echo "SSH contrasena fallida:   $(grep -c 'sshd.*Failed password' <<<"$REL" || true)"
+echo "SSH usuario invalido:     $(grep -c 'sshd.*Invalid user' <<<"$REL" || true)"
+echo "sudo (otros comandos):    $(grep -c 'sudo:.*COMMAND=' <<<"$REL" || true)"
+echo "== IPs con fallos SSH (top 5) =="
+grep -Eo 'Failed password .* from [0-9.]+' <<<"$REL" | awk '{print $NF}' | sort | uniq -c | sort -rn | head -5 || true
+echo "== Ultimas $N lineas relevantes =="
+tail -n "$N" <<<"$REL"

@@ -1,0 +1,9 @@
+dia,equipo,modelo,version,ejecucion,cache_prompt,auditoria_total_s,tramo_llm_s,prompt_tokens,tokens_generados,fuente
+Día 5,PC,qwen2.5:3b,v1 (reglas + explicación del modelo),1,no,52,43.5,946,168,medir-audit-llm.sh
+Día 5,PC,qwen2.5:7b,v1 (reglas + explicación del modelo),1,no,96,88.0,946,132,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:7b,v2 (el modelo detecta),1,no,245,229.8,542,249,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:7b,v2 (el modelo detecta),2,sí,109,94.9,542,249,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:7b,v2 (el modelo detecta),3,sí,113,98.7,542,265,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:3b,v2 (el modelo detecta),1,no,108,93.8,542,202,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:3b,v2 (el modelo detecta),2,sí,49,35.1,542,205,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:3b,v2 (el modelo detecta),3,sí,52,37.2,542,212,medir-audit-llm.sh

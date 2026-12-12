@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# SecOps AI: contención determinista de la respuesta del LLM (evita repeticiones en bucle del modelo pequeño). Lee de stdin, escribe en stdout.
+# - Solo acepta líneas que empiecen por "- " (viñetas) o "Recomendación:".
+# - Quita viñetas duplicadas (sin distinguir mayúsculas ni espacios de más).
+# - Máximo 5 viñetas y 1 recomendación.
+# - Si descarta algo, lo dice; si no queda ninguna viñeta válida, lo dice (nunca sección vacía).
+# Solo puede QUITAR texto del modelo, nunca añadir contenido inventado.
+set -uo pipefail
+export LC_ALL=C.UTF-8
+awk '
+function norm(s) { s = tolower(s); gsub(/[ \t]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s); return s }
+{
+  l = $0; sub(/\r$/, "", l); sub(/^[ \t]+/, "", l); sub(/[ \t]+$/, "", l)
+  if (l == "") next
+  if (l ~ /^- / && nb < 5) {
+    k = norm(l)
+    if (!(k in visto)) { visto[k] = 1; out[++n] = l; nb++; next }
+  } else if (l ~ /^Recomendación:/ && nr < 1) { out[++n] = l; nr = 1; next }
+  desc++
+}
+END {
+  if (nb == 0) print "(el modelo no devolvió un análisis válido; ver informe completo)"
+  else for (i = 1; i <= n; i++) print out[i]
+  if (desc > 0) printf "(filtro: se descartaron %d líneas repetidas, fuera de formato o de más)\n", desc
+}'

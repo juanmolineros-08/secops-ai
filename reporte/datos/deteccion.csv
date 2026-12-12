@@ -1,0 +1,27 @@
+dia,equipo,modelo,ejecucion,puerto,servicio,esperado,nivel_modelo,motivo_resumido,cita_verificada,fuente
+Día 7,Universidad,qwen2.5:7b,1,21,ftp,CRITICO (FTP anónimo),CRITICO,acceso anónimo permitido,sí,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:7b,1,631,ipp (CUPS),no está en las reglas,ALTO,IPP sin cifrado,sí,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:7b,1,8080,http (Python),no está en las reglas,MEDIO,versión antigua,sí,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:7b,2,21,ftp,CRITICO (FTP anónimo),CRITICO,acceso anónimo permitido,sí,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:7b,2,631,ipp (CUPS),no está en las reglas,ALTO,IPP sin cifrado,sí,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:7b,2,8080,http (Python),no está en las reglas,MEDIO,versión antigua,sí,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:7b,3,21,ftp,CRITICO (FTP anónimo),CRITICO,acceso anónimo permitido,sí,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:7b,3,631,ipp (CUPS),no está en las reglas,ALTO,IPP (CUPS) sin cifrado,sí,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:7b,3,8080,http (Python),no está en las reglas,MEDIO,versión antigua de Python,sí,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:3b,1,21,ftp,CRITICO (FTP anónimo),ALTO,sin cifrado,no,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:3b,1,631,ipp (CUPS),no está en las reglas,no detectado,,,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:3b,1,8080,http (Python),no está en las reglas,ALTO,sin autenticación,sí,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:3b,2,21,ftp,CRITICO (FTP anónimo),ALTO,sin cifrado,no,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:3b,2,631,ipp (CUPS),no está en las reglas,no detectado,,,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:3b,2,8080,http (Python),no está en las reglas,ALTO,sin autenticación,sí,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:3b,3,21,ftp,CRITICO (FTP anónimo),ALTO,sin cifrado y acceso anónimo,no,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:3b,3,631,ipp (CUPS),no está en las reglas,no detectado,,,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:3b,3,8080,http (Python),no está en las reglas,ALTO,sin autenticación,sí,medir-audit-llm.sh
+Día 6,PC,qwen2.5:3b,1,21,ftp,CRITICO (FTP anónimo),BAJO,FTP anónimo,no,secops-audit (modo llm)
+Día 6,PC,qwen2.5:3b,1,23,telnet,CRITICO (credenciales en claro),BAJO,telnet anónimo,no,secops-audit (modo llm)
+Día 6,PC,qwen2.5:3b,2,21,ftp,CRITICO (FTP anónimo),no detectado,,,secops-audit (modo llm; prompt con escala de niveles)
+Día 6,PC,qwen2.5:3b,2,23,telnet,CRITICO (credenciales en claro),ALTO,administración sin cifrado,sí,secops-audit (modo llm; prompt con escala de niveles)
+Día 6,PC,qwen2.5:3b,2,18789,openclaw (solo 127.0.0.1),OK (no expuesto),ALTO,administración sin cifrado,sí,secops-audit (modo llm; prompt con escala de niveles)
+Día 6,PC,qwen2.5:3b,3,21,ftp,CRITICO (FTP anónimo),no detectado,,,secops-audit (modo llm; verificación de exposición)
+Día 6,PC,qwen2.5:3b,3,23,telnet,CRITICO (credenciales en claro),ALTO,administración no cifrada,sí,secops-audit (modo llm; verificación de exposición)
+Día 6,PC,qwen2.5:3b,3,18789,openclaw (solo 127.0.0.1),OK (no expuesto),ALTO,administración no cifrada,sí,secops-audit (modo llm; verificación de exposición)

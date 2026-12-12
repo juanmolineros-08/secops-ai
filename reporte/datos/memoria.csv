@@ -1,0 +1,7 @@
+modelo,capas,cabezas_kv,dim_cabeza,pesos_gb,contexto,ollama_ps_gb,fuente
+qwen2.5:3b,36,2,128,1.9,4096,2.2,ollama show + ollama ps (PC y universidad: igual)
+qwen2.5:3b,36,2,128,1.9,16384,2.7,ollama ps
+qwen2.5:3b,36,2,128,1.9,32768,3.4,ollama ps
+qwen2.5:7b,28,4,128,4.7,4096,5.1,ollama show + ollama ps (PC y universidad: igual)
+qwen2.5:7b,28,4,128,4.7,16384,6.0,ollama ps
+qwen2.5:7b,28,4,128,4.7,32768,6.9,ollama ps

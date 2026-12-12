@@ -1,0 +1,9 @@
+{
+  "id": "secops-audit",
+  "name": "SecOps Audit",
+  "description": "Auditoría de red de solo lectura (nmap, ufw, iptables, auth.log) para SecOps AI.",
+  "categories": ["other"],
+  "contracts": { "tools": ["secops_audit", "secops_fix"] },
+  "activation": { "onStartup": true },
+  "configSchema": { "type": "object", "additionalProperties": false }
+}

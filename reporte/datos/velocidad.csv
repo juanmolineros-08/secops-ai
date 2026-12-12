@@ -1,0 +1,9 @@
+dia,equipo,modelo,prueba,prompt_tokens,prefill_tok_s,generacion_tok_s,fuente
+Día 5,PC,qwen2.5:3b,ollama run (prompt corto en frío),41,26.71,13.53,prueba-modelo.sh
+Día 5,PC,qwen2.5:7b,ollama run (prompt corto en frío),41,12.04,6.76,prueba-modelo.sh
+Día 5,Universidad,qwen2.5:3b,ollama run (prompt corto en frío),41,8.88,7.05,prueba-modelo.sh
+Día 5,Universidad,qwen2.5:7b,ollama run (prompt corto en frío),41,4.06,3.24,prueba-modelo.sh
+Día 5,PC,qwen2.5:3b,/audit_network real (contexto 32K),946,31.9,12.1,medir-audit-llm.sh
+Día 5,PC,qwen2.5:7b,/audit_network real (contexto 32K),946,14.4,5.8,medir-audit-llm.sh
+Día 7,Universidad,qwen2.5:3b,/audit_network real (contexto 32K),542,9.2,5.7,medir-audit-llm.sh (ejecución 1)
+Día 7,Universidad,qwen2.5:7b,/audit_network real (contexto 32K),542,3.9,2.6,medir-audit-llm.sh (ejecución 1)

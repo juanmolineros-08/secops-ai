@@ -1,0 +1,5 @@
+escenario,ram_disponible_mib,swap_usado_mib,fuente
+"3B, contexto 32K, sin gateway",4282,0,prueba-modelo.sh (mínimo de 46 muestras)
+"7B, contexto 32K, sin gateway",1115,17,prueba-modelo.sh (mínimo de 83 muestras)
+"7B, contexto 16K + gateway OpenClaw",507,33,free -m con el gateway activo
+"7B, contexto 32K + gateway OpenClaw",345,688,free -m con el gateway activo

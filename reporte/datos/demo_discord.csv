@@ -1,0 +1,5 @@
+dia,orden,equipo,modelo,evento,duracion_s,resultado,fuente
+Día 7,1,Universidad,qwen2.5:7b,calentamiento por CLI (en frío),249,"21 CRITICO, 631 ALTO, 8080 MEDIO; citas verificadas",demo-u-7b.sh
+Día 7,2,Universidad,qwen2.5:7b,/audit_network desde Discord,169,21 CRITICO con cita verificada,secops-audit
+Día 7,3,Universidad,qwen2.5:7b,/audit_network desde Discord (UFW apagado),123,"21 CRITICO, 631 ALTO, 8080 MEDIO; 3 /secops_fix propuestos",secops-audit
+Día 7,4,Universidad,qwen2.5:7b,/audit_network desde Discord (UFW activo),115,"todo MITIGADO, sin propuestas",secops-audit

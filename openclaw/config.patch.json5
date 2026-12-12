@@ -1,0 +1,30 @@
+// Parche de configuración de OpenClaw para SecOps AI (se aplica con `openclaw config patch`).
+// No contiene secretos: el token de Discord se lee de ~/.openclaw/.env (DISCORD_BOT_TOKEN).
+{
+  // Prompt corto: en CPU, qwen procesa ~30 tokens/s; cada token del prompt cuesta.
+  tools: {
+    profile: "minimal",      // base mínima (prompt corto)
+    // exec (limitado por allowlist) + tools del plugin: secops_audit (lectura) y secops_fix (escritura, siempre con aprobación)
+    alsoAllow: ["exec", "secops_audit", "secops_fix"],
+    updatePlan: false,       // quita la guía de "progress card" del prompt
+    exec: {
+      mode: "allowlist",     // solo comandos de la allowlist (/usr/local/bin/secops-*); el resto se bloquea
+      host: "gateway",       // se ejecuta en la VM, como el usuario del gateway (vagrant)
+    },
+  },
+  agents: {
+    defaults: {
+      skills: ["audit-network", "secops-fix"],  // /audit_network y /secops_fix (command dispatch)
+      bootstrapMaxChars: 4000,
+      bootstrapTotalMaxChars: 8000,
+      experimental: { localModelLean: true },  // quita tools opcionales (browser, message, pdf…)
+      timeoutSeconds: 900,   // en CPU una respuesta puede tardar varios minutos
+    },
+  },
+  models: {
+    providers: {
+      ollama: { timeoutSeconds: 900 },
+    },
+  },
+  // Discord va aparte (discord.patch.json5): su SecretRef exige que el token ya exista.
+}

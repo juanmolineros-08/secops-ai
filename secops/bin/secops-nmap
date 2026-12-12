@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# SecOps AI (solo lectura): escaneo nmap de los servicios locales de la VM.
+# Uso: secops-nmap [IP ...]   (por defecto y unico permitido en la VM de la universidad: 127.0.0.1)
+# VM de la universidad: solo 127.0.0.1 (nunca la LAN del laboratorio).
+set -euo pipefail
+# PATH fijo (= secure_path): vagrant esta en exempt_group=sudo y root heredaria el PATH del
+# gateway (sin /usr/sbin); ufw usa sysctl por dentro y fallaba.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+OBJ=("$@"); [ ${#OBJ[@]} -eq 0 ] && OBJ=(127.0.0.1)
+for ip in "${OBJ[@]}"; do
+  [ "$ip" = 127.0.0.1 ] ||
+    { echo "Objetivo no permitido: $ip (VM de la universidad: solo 127.0.0.1)" >&2; exit 2; }
+done
+# -sS: SYN "silencioso" (no completa la conexion; requiere root) | -sV --version-light: version del servicio
+# --script ftp-anon: detecta FTP con acceso anonimo | -n: sin DNS | --open: solo puertos abiertos
+# -p: puertos "bien conocidos" 1-1024 + BD, VNC/RDP, proxies, Ollama (11434) y OpenClaw (18789-18791)
+PUERTOS="1-1024,1433,2049,3306,3389,5432,5900-5901,6379,8000,8080,8443,9200,11434,18789-18791,27017"
+exec sudo -n /usr/bin/nmap -sS -sV --version-light -T4 -n --open -p "$PUERTOS" --script ftp-anon "${OBJ[@]}"

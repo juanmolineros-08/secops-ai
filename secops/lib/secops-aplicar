@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# SecOps AI (ESCRITURA): aplica una corrección de un CATÁLOGO CERRADO y deja registro.
+# Se instala en /usr/local/lib/secops/ (fuera de la allowlist de exec /usr/local/bin/secops-*):
+# solo lo llama el plugin secops-audit después de la aprobación con botón en Discord.
+# Uso (como root): secops-aplicar <accion> <param> <id_aprobacion> <decision> <resuelto_por>
+#   accion/param:  prueba - | ufw-base - | ftp - | restaurar - | puerto <N>   (cualquier otra cosa se rechaza)
+#                  puerto N: N entero 1-65535, N != 22, presente como acción "puerto" en el
+#                  último /var/lib/secops/hallazgos.json (root, no escribible por otros, <= 15 min)
+#   id_aprobacion: plugin:<uuid> devuelto por el gateway, o "ninguno"
+#   decision:      validar    -> solo valida (el plugin lo usa ANTES de mostrar la tarjeta)
+#                  allow-once -> aplica (solo si hay id); deny | timeout | error -> solo registra
+#   resuelto_por:  lo que devuelva el gateway (OpenClaw 2026.11.10 no lo registra: "no-registrado")
+# Aprobadores: channels.discord.execApprovals.approvers = solo __DISCORD_USER_ID__ (se anota en el log).
+set -uo pipefail
+# PATH fijo (= secure_path de sudoers). vagrant esta en exempt_group=sudo, asi que sudo NO aplica
+# secure_path y root heredaba el PATH del gateway, que no incluye /usr/sbin (se comprobó al fallar ufw sin /usr/sbin).
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+UFW=/usr/sbin/ufw
+LOG=/var/log/secops-acciones.log
+HALLAZGOS=/var/lib/secops/hallazgos.json
+MAX_EDAD=900   # 15 min: auditoría ~1 min + leer el informe + tarjeta de 2 min, con margen
+APROBADORES="discord:__DISCORD_USER_ID__"
+[ "$(id -u)" -eq 0 ] || { echo "secops-aplicar: requiere root" >&2; exit 2; }
+[ $# -eq 5 ] || { echo "Uso: secops-aplicar <accion> <param> <id_aprobacion> <decision> <resuelto_por>" >&2; exit 2; }
+limpiar() { printf '%s' "$1" | tr -cd 'A-Za-z0-9 ._:-' | cut -c1-40; }   # texto seguro para el log
+# Se valida lo CRUDO (RAW_*); lo limpio (ACC, PAR) solo va al log y a los mensajes.
+ACC=$(limpiar "$1"); PAR=$(limpiar "$2"); RAW_ACC=$1; RAW_PAR=$2; AID=$3; DEC=$4; RPOR=$5
+N=""; INFO=""; SERV=""   # los rellena validar_puerto (solo para la acción puerto)
+MOSTRAR=$ACC; [ "$PAR" != "-" ] && MOSTRAR="$ACC $PAR"   # texto para Discord (sin el "-" de las acciones fijas)
+[[ "$AID" =~ ^plugin:[0-9a-f-]{36}$ ]] || AID=ninguno
+[[ "$RPOR" =~ ^[A-Za-z0-9:_.-]{1,64}$ ]] || RPOR=invalido
+case "$DEC" in validar|allow-once|deny|timeout|error) ;; *) DEC=invalida ;; esac
+[ "$AID" = ninguno ] && [ "$DEC" = allow-once ] && DEC=sin-id   # sin solicitud valida no se aplica
+
+registrar() {  # registrar <comandos> <resultado>
+  touch "$LOG"; chmod 644 "$LOG"
+  printf '%s | accion=%s | param=%s | comandos="%s" | aprobacion=%s | decision=%s | resuelto_por=%s | aprobadores_permitidos=%s | resultado=%s\n' \
+    "$(date '+%Y-%m-%d %H:%M:%S %Z')" "$ACC" "${PAR:--}" "$1" "$AID" "$DEC" "$RPOR" "$APROBADORES" "$2" >> "$LOG"
+}
+fallar() {  # fallar <comandos> <motivo>: registra, lo muestra (stdout -> Discord) y sale SIN aplicar
+  registrar "$1" "rechazada ($2)"; echo "❌ Acción \`$MOSTRAR\` NO aplicada: $2."; exit 3
+}
+
+# --- Validación de puerto N contra el último archivo de hallazgos (lista blanca dinámica) ---
+validar_puerto() {
+  [[ "$RAW_PAR" =~ ^[1-9][0-9]{0,4}$ ]] || fallar "-" "puerto no válido (debe ser un entero decimal 1-65535)"
+  N=$((10#$RAW_PAR))
+  [ "$N" -le 65535 ] || fallar "-" "puerto fuera de rango (1-65535)"
+  [ "$N" -ne 22 ] || fallar "-" "el puerto 22 (SSH) no se cierra: es el acceso de administración de la VM"
+  [ -f "$HALLAZGOS" ] && [ ! -L "$HALLAZGOS" ] || fallar "-" "no hay hallazgos guardados: ejecuta /audit_network primero"
+  local dueno modo; read -r dueno modo < <(stat -c '%U %a' "$HALLAZGOS")
+  [ "$dueno" = root ] && (( (8#$modo & 8#022) == 0 )) || fallar "-" "archivo de hallazgos no confiable (dueño $dueno, permisos $modo)"
+  local epoch ahora; epoch=$(jq -er 'select(.version==1) | .epoch | numbers' "$HALLAZGOS" 2>/dev/null) ||
+    fallar "-" "archivo de hallazgos ilegible o de otra versión"
+  ahora=$(date +%s)
+  [ "$epoch" -le $((ahora + 60)) ] || fallar "-" "archivo de hallazgos con fecha futura"
+  [ $((ahora - epoch)) -le $MAX_EDAD ] || fallar "-" "hallazgos viejos ($(( (ahora - epoch) / 60 )) min > $((MAX_EDAD / 60)) min): ejecuta /audit_network otra vez"
+  # Hallazgo con acción {tipo:"puerto", parametro:N}; se devuelven servicio, nivel y texto (saneados)
+  INFO=$(jq -r --argjson n "$N" 'first(.hallazgos[] | select(.accion.tipo=="puerto" and .accion.parametro==$n))
+          | [.servicio, .nivel, .texto] | map(tostring | gsub("[^A-Za-z0-9 ._:()/,-]"; "")) | join("|")' "$HALLAZGOS" 2>/dev/null)
+  [ -n "$INFO" ] || fallar "-" "el puerto $N no figura como hallazgo mitigable en la última auditoría"
+  SERV=${INFO%%|*}
+}
+
+# --- Estado de UFW: solo la PRIMERA linea, y debe ser exactamente active o inactive ---
+[ -x "$UFW" ] || fallar "-" "ufw no encontrado en $UFW"
+leer_estado() {  # sin subshell: deja ESTADO=active|inactive y EST=salida completa; 1 si no es valido
+  ESTADO=""; EST=$("$UFW" status 2>&1); local rc=$?
+  local l1; l1=$(head -1 <<<"$EST")
+  [ $rc -eq 0 ] || return 1
+  case "$l1" in "Status: active") ESTADO=active ;; "Status: inactive") ESTADO=inactive ;; *) return 1 ;; esac
+}
+
+case "$RAW_ACC" in
+  prueba|ufw-base|ftp|restaurar) [ "$RAW_PAR" = "-" ] || fallar "-" "la acción $ACC no lleva parámetro" ;;
+  puerto) validar_puerto ;;
+  *)      fallar "-" "acción fuera del catálogo (permitidas: prueba, ufw-base, ftp, restaurar, puerto N)" ;;
+esac
+if [ "$DEC" = validar ]; then echo "OK|$INFO"; exit 0; fi    # solo para preparar la tarjeta (puerto)
+
+leer_estado || fallar "-" "estado UFW desconocido: $(head -1 <<<"$EST" | tr -cd '[:print:]' | cut -c1-100)"
+case "$ACC" in
+  prueba)   CMDS=() ;;                                       # no cambia nada: solo prueba el flujo
+  ufw-base) CMDS=("$UFW allow 22/tcp" "$UFW default deny incoming" "$UFW --force enable") ;;
+  restaurar) CMDS=("$UFW --force reset") ;;                  # deshace todo: borra las reglas y apaga UFW
+  ftp)      CMDS=("$UFW deny 21/tcp")
+            # deny no sirve con UFW apagado: se activa permitiendo SSH antes (o se pierde vagrant ssh)
+            [ "$ESTADO" = inactive ] && CMDS=("$UFW allow 22/tcp" "$UFW deny 21/tcp" "$UFW --force enable") ;;
+  puerto)   CMDS=("$UFW deny $N/tcp")
+            [ "$ESTADO" = inactive ] &&
+              CMDS=("$UFW allow 22/tcp" "$UFW default deny incoming" "$UFW deny $N/tcp" "$UFW --force enable") ;;
+esac
+LISTA=$(IFS=';'; echo "${CMDS[*]:-ninguno}")
+
+if [ "$DEC" != allow-once ]; then
+  registrar "$LISTA" "no aplicada"
+  echo "⛔ No se aplicó \`$MOSTRAR\` (decisión: $DEC). Queda registrado."; exit 0
+fi
+
+# Salida sin bloques de codigo, todo por stdout (el plugin solo envia stdout a Discord).
+SALIDA=""; RC=0
+for c in "${CMDS[@]}"; do
+  # shellcheck disable=SC2086  # catálogo literal; N ya validado como entero (nunca texto libre)
+  OUT=$($c 2>&1) || RC=$?
+  SALIDA+="- \`${c#/usr/sbin/}\` → $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-120)"$'\n'
+  [ $RC -ne 0 ] && break
+done
+[ $RC -eq 0 ] && RES="aplicada" || RES="error (rc=$RC)"
+registrar "$LISTA" "$RES"
+echo "$( [ $RC -eq 0 ] && echo ✅ || echo ❌ ) Acción \`$MOSTRAR\`${SERV:+ ($SERV)}: $RES."
+[ -n "$SALIDA" ] && { echo "**Comandos ejecutados**"; printf '%s' "$SALIDA"; }
+if leer_estado; then
+  echo "**Estado UFW ahora:** \`$ESTADO\`"
+  # reglas: lineas despues del encabezado "To  Action  From" y su linea de guiones
+  awk 'f && NF {gsub(/ +/," "); print "- `" $0 "`"} /^--/{f=1}' <<<"$EST" | head -12
+else
+  echo "**Estado UFW ahora:** ❌ no se pudo leer: $(head -1 <<<"$EST" | tr -cd '[:print:]' | cut -c1-100)"
+  [ $RC -eq 0 ] && RC=4
+fi
+exit $RC

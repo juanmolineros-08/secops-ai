@@ -1,0 +1,6 @@
+# Nunca subir secretos ni resultados locales
+.env
+*.env
+evidencias/
+secops-u-evidencias-*.tar.gz
+*.log

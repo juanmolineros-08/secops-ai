@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# SecOps AI (solo lectura): reglas de iptables (tabla filter). No acepta argumentos.
+set -euo pipefail
+# PATH fijo (= secure_path): vagrant esta en exempt_group=sudo y root heredaria el PATH del
+# gateway (sin /usr/sbin); ufw usa sysctl por dentro y fallaba.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+[ $# -eq 0 ] || { echo "secops-iptables no acepta argumentos" >&2; exit 2; }
+# -L listar | -n sin DNS | -v contadores | --line-numbers para referenciar reglas
+exec sudo -n /usr/sbin/iptables -L -n -v --line-numbers

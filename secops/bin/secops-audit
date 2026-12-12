@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+# SecOps AI (solo lectura): auditoria completa para /audit_network.
+#  1) ejecuta secops-nmap, secops-ufw, secops-iptables y secops-authlog
+#  2) DETECCION, segun el modo (SECOPS_DETECCION o archivo /usr/local/lib/secops/deteccion):
+#     - reglas (por defecto; v1, demo del PC): reglas fijas detectan y el LLM explica los hallazgos.
+#     - llm (v2): el LLM recibe la salida de nmap filtrada (SIN los hallazgos de las reglas) y DETECTA;
+#       el codigo solo VERIFICA cada hallazgo contra nmap (descarta puertos que no estan abiertos = alucinaciones).
+#       Las reglas fijas quedan como referencia para evaluar al modelo (no se le dan).
+#  3) guarda los hallazgos en /var/lib/secops/hallazgos.json (lista blanca de /secops_fix puerto N)
+#  4) imprime un informe en Markdown para Discord y guarda el informe crudo
+# Uso: secops-audit [--sin-llm]   (--sin-llm fuerza el modo reglas)
+# No modifica el sistema: las correcciones solo se PROPONEN; se aplican con /secops_fix + boton de aprobacion.
+set -uo pipefail
+# PATH fijo (= secure_path): vagrant esta en exempt_group=sudo y root heredaria el PATH del
+# gateway (sin /usr/sbin); ufw usa sysctl por dentro y fallaba.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+SIN_LLM=0; [ "${1:-}" = "--sin-llm" ] && SIN_LLM=1
+if [ $# -gt 1 ] || { [ $# -eq 1 ] && [ $SIN_LLM -eq 0 ]; }; then echo "Uso: secops-audit [--sin-llm]" >&2; exit 2; fi
+DETECCION=${SECOPS_DETECCION:-$(cat /usr/local/lib/secops/deteccion 2>/dev/null)}; DETECCION=${DETECCION:-reglas}
+case "$DETECCION" in reglas|llm) ;; *) echo "Modo de deteccion no valido: $DETECCION (reglas|llm)" >&2; exit 2 ;; esac
+[ $SIN_LLM -eq 1 ] && DETECCION=reglas
+
+DIR="$HOME/secops-auditorias"; mkdir -p "$DIR"; chmod 700 "$DIR"
+TS=$(date '+%Y%m%d-%H%M%S'); RAW="$DIR/$TS.txt"
+T0=$(date +%s)
+
+NMAP=$(secops-nmap 2>&1); UFW=$(secops-ufw 2>&1); IPT=$(secops-iptables 2>&1); AUTH=$(secops-authlog 20 2>&1)
+{ echo "# Auditoria $TS"; for s in NMAP UFW IPT AUTH; do echo; echo "===== $s"; printf '%s\n' "${!s}"; done; } > "$RAW"
+
+# --- Puertos abiertos: "host puerto/proto servicio version" ---
+# (nmap no reconoce Ollama ni OpenClaw: se les pone nombre por su puerto)
+PUERTOS=$(awk '/^Nmap scan report for/{h=$NF} /^[0-9]+\/(tcp|udp) +open/{s=$3; v="";
+  for(i=4;i<=NF;i++) v=v" "$i;
+  if($1=="11434/tcp" && s=="unknown") s="ollama-api"; if($1 ~ /^1879[01]\/tcp$|^18789\/tcp$/ && s=="unknown") s="openclaw";
+  printf "%-14s %-9s %-12s%s\n", h, $1, s, v}' <<<"$NMAP")
+
+# --- Reglas fijas ---
+# H = textos para el informe; J = los mismos hallazgos en JSON (para hallazgos.json)
+H=(); J=()
+add() {  # add <texto> [tipo_accion] [parametro] [servicio]
+  H+=("$1")
+  J+=("$(jq -cn --arg t "$1" --arg tipo "${2:-}" --arg p "${3:-}" --arg s "${4:--}" '{
+     nivel: (($t | capture("^(?<n>[A-Z ]{2,20}):") | .n) // "INFO"), texto: $t[0:300], servicio: $s,
+     accion: (if $tipo == "" then null elif $p == "" then {tipo: $tipo, parametro: null}
+              else {tipo: $tipo, parametro: ($p | tonumber)} end)}')")
+}
+# --- Validacion de las lecturas: un fallo NUNCA pasa en silencio ---
+l1() { head -1 <<<"$1" | tr -cd '[:print:]' | cut -c1-100; }
+case "$(head -1 <<<"$UFW")" in
+  "Status: active") UFW_EST=active ;; "Status: inactive") UFW_EST=inactive ;;
+  *) UFW_EST=desconocido
+     add "ESTADO DESCONOCIDO: no se pudo leer UFW ($(l1 "$UFW")). Los hallazgos que dependen del firewall no son fiables." ;;
+esac
+grep -q '^Chain INPUT' <<<"$IPT" ||
+  add "ESTADO DESCONOCIDO: no se pudo leer iptables ($(l1 "$IPT"))."
+grep -q '^Nmap scan report for' <<<"$NMAP" ||
+  add "ESTADO DESCONOCIDO: nmap no devolvio resultados ($(l1 "$NMAP")). La lista de puertos no es fiable."
+grep -q '^== Conteos ==' <<<"$AUTH" ||
+  add "ESTADO DESCONOCIDO: no se pudo leer auth.log ($(l1 "$AUTH"))."
+# nmap corre DENTRO de la VM (trafico por loopback, que UFW no filtra): un puerto puede verse
+# abierto aunque UFW ya lo bloquee desde la red. Se consulta la politica de UFW para no repetir hallazgos.
+UFW_ON=0; [ "$UFW_EST" = active ] && UFW_ON=1
+ufw_bloquea() {  # ufw_bloquea <puerto>: 0 si UFW activo lo deniega (regla DENY o politica deny sin ALLOW)
+  [ $UFW_ON -eq 1 ] || return 1
+  grep -Eq "^$1(/tcp)?( \(v6\))? +(DENY|REJECT)" <<<"$UFW" && return 0
+  grep -q 'Default: deny (incoming)' <<<"$UFW" && ! grep -Eq "^$1(/tcp)?( \(v6\))? +ALLOW" <<<"$UFW"
+}
+# Un hallazgo por PUERTO (no por host). Solo TCP: secops-nmap escanea con -sS.
+while read -r puerto serv; do
+  [ -z "${puerto:-}" ] && continue
+  p=${puerto%/*}; [ "${puerto#*/}" = tcp ] || continue
+  hosts=$(awk -v x="$puerto" '$2==x{print $1}' <<<"$PUERTOS" | paste -sd, -)
+  red=0; grep -q '192\.168\.56\.' <<<"$hosts" && red=1
+  s=$(printf '%s' "$serv" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9?._-' | cut -c1-20); s=${s:--}
+  case "$p" in
+    21) s=ftp
+        if grep -q 'Anonymous FTP login allowed' <<<"$NMAP"; then n=CRITICO; t="FTP ($puerto) permite acceso anonimo (ftp-anon)"
+        else n=ALTO; t="FTP ($puerto) sin cifrado"; fi ;;
+    23) s=telnet; n=CRITICO; t="Telnet ($puerto) transmite credenciales en claro" ;;
+    111|139|445|2049) n=ALTO; t="servicio de comparticion/RPC $s ($puerto) expuesto" ;;
+    3306|5432|6379|27017) n=ALTO; t="base de datos $s ($puerto) accesible" ;;
+    5900|5901|3389) n=ALTO; t="escritorio remoto $s ($puerto)" ;;
+    11434|18789) [ $red -eq 1 ] || continue
+        n=CRITICO; t="$s ($puerto) del agente/LLM expuesto a la red (debe ser solo 127.0.0.1)" ;;
+    *) continue ;;
+  esac
+  if [ $red -eq 0 ]; then add "BAJO: $t, pero solo escucha en 127.0.0.1 (no accesible desde la red)." "" "" "$s"
+  elif ufw_bloquea "$p"; then add "MITIGADO: $t; sigue activo en la VM, pero UFW bloquea $p/tcp desde la red (ideal: desactivar el servicio)." "" "" "$s"
+  else add "$n: $t en $hosts." puerto "$p" "$s"; fi
+done < <(awk '!v[$2]++ {print $2, $3}' <<<"$PUERTOS")
+for p in 11434 18789; do
+  grep -Eq "^127\.0\.0\.1 +$p/" <<<"$PUERTOS" && ! grep -Eq "^192\.168\.56\.[0-9]+ +$p/" <<<"$PUERTOS" &&
+    add "OK: el puerto $p ($( [ $p = 11434 ] && echo Ollama || echo OpenClaw)) solo escucha en 127.0.0.1 (no expuesto a la red)."
+done
+if [ "$UFW_EST" = inactive ]; then
+  add "ALTO: el firewall UFW esta desactivado (todo puerto abierto es accesible desde la red)." ufw-base
+fi
+grep -q 'Chain INPUT (policy ACCEPT' <<<"$IPT" && [ "$UFW_EST" != active ] &&
+  add "MEDIO: iptables INPUT con politica ACCEPT y sin reglas de filtrado."
+FALLOS=$(awk -F: '/contrasena fallida/{gsub(/ /,"",$2); print $2}' <<<"$AUTH"); FALLOS=${FALLOS:-0}
+[ "$FALLOS" -ge 10 ] 2>/dev/null && add "MEDIO: $FALLOS intentos SSH fallidos en auth.log (posible fuerza bruta)."
+[ ${#H[@]} -eq 0 ] && add "BAJO: no se detectaron servicios de riesgo con las reglas fijas."
+
+# --- Consulta a Ollama (local). Entrada: SYS, DATOS, NPRED, TEMP, FORMATO (null o esquema JSON).
+#     Salida: ANALISIS (texto del modelo o mensaje de error), MODELO, TLLM. Devuelve 1 si no hubo respuesta.
+consulta_llm() {
+  CFG="$HOME/.openclaw/openclaw.json"
+  MODELO=$(jq -r '.agents.defaults.model.primary // empty' "$CFG" 2>/dev/null | sed 's#^ollama/##')
+  [ -z "$MODELO" ] && MODELO=$(sed -n 's/^MODELO=//p' /vagrant/modelo.conf 2>/dev/null)
+  # Mismos num_ctx/num_thread que el agente: Ollama reutiliza el modelo ya cargado (no lo recarga).
+  NCTX=$(jq -r '.models.providers.ollama.models[0].contextTokens // 32768' "$CFG" 2>/dev/null)
+  NTH=$(jq -r '.models.providers.ollama.models[0].params.num_thread // 6' "$CFG" 2>/dev/null)
+  NCTX=${NCTX:-32768}; NTH=${NTH:-6}   # si falta openclaw.json, valores por defecto (no JSON vacio)
+  T1=$(date +%s)
+  RESP=$(jq -n --arg m "$MODELO" --arg s "$SYS" --arg u "$DATOS" --argjson c "$NCTX" --argjson t "$NTH" \
+      --argjson np "$NPRED" --argjson temp "$TEMP" --argjson f "$FORMATO" \
+      '{model:$m, stream:false, messages:[{role:"system",content:$s},{role:"user",content:$u}],
+        options:{num_ctx:$c, num_thread:$t, temperature:$temp, num_predict:$np, repeat_penalty:1.1}}
+       + (if $f == null then {} else {format:$f} end)' |
+    curl -s --max-time 900 -H 'Content-Type: application/json' -d @- http://127.0.0.1:11434/api/chat)
+  ANALISIS=$(jq -r '.message.content // empty' <<<"$RESP" 2>/dev/null)
+  TLLM=$(( $(date +%s) - T1 ))
+  if [ -z "$ANALISIS" ]; then
+    ANALISIS="(el modelo no respondio: $(jq -r '.error // "sin respuesta"' <<<"$RESP" 2>/dev/null | head -c 200))"
+    printf '\n===== LLM (%s, %ss, modo %s)\n%s\n' "$MODELO" "$TLLM" "$DETECCION" "$ANALISIS" >> "$RAW"; return 1
+  fi
+  # El informe crudo guarda la respuesta ORIGINAL del modelo
+  printf '\n===== LLM (%s, %ss, modo %s, respuesta original sin filtrar)\n%s\n' "$MODELO" "$TLLM" "$DETECCION" "$ANALISIS" >> "$RAW"
+}
+ANALISIS="(omitido: --sin-llm)"; MODELO="-"; TLLM=0; REF_H=(); DESC=(); REC=""; COMP=""
+
+# --- Modo llm: el MODELO detecta; el codigo solo verifica contra nmap ---
+if [ "$DETECCION" = llm ]; then
+  REF_H=("${H[@]}"); H=(); J=()                       # las reglas pasan a ser solo referencia
+  for x in "${REF_H[@]}"; do case "$x" in "ESTADO DESCONOCIDO:"*) add "$x" ;; esac; done   # fallos de lectura: siempre se avisan
+  # nmap sin ruido: fuera huellas binarias (SF-...), bloques fingerprint-strings y avisos de nmap
+  NMAP_F=$(awk '
+    /^SF[-:]/ || /^==============NEXT SERVICE/ || /unrecognized despite returning data/ || /^Starting Nmap/ ||
+    /^Service detection performed/ || /^Not shown:/ || /^Host is up/ {next}
+    /^\| fingerprint-strings:/ {fp=1; next}
+    fp && /^\|_/ {fp=0; next}
+    fp && /^\|/ {next}
+    {fp=0; print}' <<<"$NMAP" | cat -s)
+  SYS='Eres SecOps AI, analista de seguridad de una VM Ubuntu de laboratorio (solo se audita 127.0.0.1).
+Recibes la salida de nmap de los servicios de la VM. Tu tarea es DETECTAR los servicios que suponen un riesgo de seguridad: protocolos sin cifrado, acceso anonimo, versiones antiguas o vulnerables, servicios de administracion, bases de datos o APIs que no deberian estar expuestos.
+Reglas: usa SOLO los datos dados y no inventes puertos. Un hallazgo por puerto.
+"evidencia": copia literalmente UNA linea de la salida de nmap que lo demuestra (la del puerto o la del script).
+"motivo": una frase corta en espanol (maximo 25 palabras) que explique el riesgo.
+"nivel", segun esta escala: CRITICO = permite acceso sin autenticacion o transmite credenciales en claro; ALTO = servicio sin cifrado, de administracion, base de datos o API accesible; MEDIO = version posiblemente desactualizada o configuracion mejorable; BAJO = servicio necesario o de riesgo menor. SSH (22/tcp) es necesario para administrar la VM: como mucho BAJO.
+"recomendacion": la accion mas urgente, en una frase.'
+  DATOS=$(printf 'OBJETIVOS ESCANEADOS: %s\nFIREWALL: UFW %s\nCONTEXTO DEL ENTORNO: 11434/tcp es la API de Ollama (el LLM local); 18789/tcp es el gateway de OpenClaw (el agente).\n\nSALIDA DE NMAP:\n%s\n' \
+    "$(awk '/^Nmap scan report for/{print $NF}' <<<"$NMAP" | paste -sd' ' -)" "$UFW_EST" "$NMAP_F")
+  # Salida estructurada de Ollama ("format" con esquema JSON): el modelo responde con este JSON
+  FORMATO='{"type":"object","properties":{"hallazgos":{"type":"array","items":{"type":"object","properties":{
+    "puerto":{"type":"integer"},"servicio":{"type":"string"},"evidencia":{"type":"string"},"motivo":{"type":"string"},
+    "nivel":{"type":"string","enum":["CRITICO","ALTO","MEDIO","BAJO"]}},"required":["puerto","servicio","evidencia","motivo","nivel"]}},
+    "recomendacion":{"type":"string"}},"required":["hallazgos","recomendacion"]}'
+  NPRED=600; TEMP=0
+  if consulta_llm && jq -e '.hallazgos | type == "array"' <<<"$ANALISIS" >/dev/null 2>&1; then
+    ABIERTOS=$(awk '$2 ~ /\/tcp$/ {sub(/\/tcp$/,"",$2); print $2}' <<<"$PUERTOS" | sort -un)
+    NF_NORM=$(tr -s ' \t' ' ' <<<"$NMAP_F" | tr 'A-Z' 'a-z')
+    VISTOS=" "; LP=""; NLLM=0
+    while IFS=$'\t' read -r p serv niv evid mot; do
+      [[ "$p" =~ ^[0-9]{1,5}$ ]] || { DESC+=("puerto no valido en la respuesta: '$p'"); continue; }
+      case "$VISTOS" in *" $p "*) continue ;; esac; VISTOS+="$p "
+      serv=${serv//¶/ }; mot=${mot//¶/ }
+      serv=${serv//@/(at)}; mot=${mot//@/(at)}; mot=${mot:0:200}    # sin menciones de Discord
+      if ! grep -qx "$p" <<<"$ABIERTOS"; then
+        DESC+=("$p/tcp ($serv): no aparece abierto en nmap -> descartado (posible alucinacion)"); continue; fi
+      case "$niv" in CRITICO|ALTO|MEDIO|BAJO) ;; *) niv=MEDIO ;; esac
+      s=$(printf '%s' "$serv" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9?._-' | cut -c1-20); s=${s:--}
+      # Cada linea citada (separadas por ¶) debe existir tal cual en la salida de nmap
+      cita="cita verificada en nmap"; nl=0
+      while IFS= read -r e; do
+        e=$(tr -s ' \t' ' ' <<<"$e" | tr 'A-Z' 'a-z' | sed 's/^ //; s/ $//'); [ -z "$e" ] && continue; nl=$((nl + 1))
+        grep -qF -- "$e" <<<"$NF_NORM" || cita="cita NO encontrada literalmente en nmap"
+      done < <(sed 's/¶/\n/g' <<<"$evid")
+      [ $nl -eq 0 ] && cita="sin cita"
+      # Exposicion (dato de nmap, no opinion del modelo): si solo escucha en 127.0.0.1 no se propone cerrarlo
+      hosts=$(awk -v x="$p/tcp" '$2==x{print $1}' <<<"$PUERTOS" | paste -sd, -)
+      expuesto=0; grep -qv '^127\.' < <(tr ',' '\n' <<<"$hosts") && expuesto=1
+      [ $expuesto -eq 1 ] && donde="en $hosts" || donde="solo escucha en 127.0.0.1"
+      if [ $expuesto -eq 1 ] && ufw_bloquea "$p"; then
+        # El modelo ve el servicio vivo (nmap corre dentro de la VM), pero UFW ya lo bloquea desde la red
+        add "MITIGADO: $serv ($p/tcp, $donde): $mot; UFW ya bloquea $p/tcp desde la red (el modelo lo marcó $niv) [$cita]" "" "" "$s"
+      elif { [ "$niv" = CRITICO ] || [ "$niv" = ALTO ] || [ "$niv" = MEDIO ]; } && [ "$p" != 22 ] && [ $expuesto -eq 1 ]; then
+        add "$niv: $serv ($p/tcp, $donde): $mot [$cita]" puerto "$p" "$s"
+      else
+        add "$niv: $serv ($p/tcp, $donde): $mot [$cita]" "" "" "$s"
+      fi
+      LP+="$p"$'\n'; NLLM=$((NLLM + 1))
+    done < <(jq -r '.hallazgos[] | [(.puerto|tostring), (.servicio // "-"), (.nivel // "-"), (.evidencia // ""), (.motivo // "")]
+                    | map(tostring | gsub("\n"; "¶") | gsub("[\t\r]"; " ")) | @tsv' <<<"$ANALISIS")
+    [ $NLLM -eq 0 ] && add "BAJO: el modelo no detecto servicios de riesgo."
+    REC=$(jq -r '.recomendacion // empty' <<<"$ANALISIS" | tr -d '\r' | head -c 300); REC=${REC//@/(at)}
+    # Comparacion por puerto con las reglas de referencia (no se le dieron al modelo)
+    # comm exige orden alfabetico (sort -u), no numerico
+    RP=$(printf '%s\n' "${REF_H[@]}" | grep -oE '\([0-9]+/tcp\)' | tr -cd '0-9\n' | sort -u)
+    LPS=$(printf '%s' "$LP" | sort -u)
+    lista() { local x; x=$(paste -sd, - <<<"$1" | sed 's/^,*//; s/,*$//'); echo "${x:-ninguno}"; }
+    COMP="coinciden: $(lista "$(comm -12 <(echo "$LPS") <(echo "$RP"))") · solo el modelo: $(lista "$(comm -23 <(echo "$LPS") <(echo "$RP"))") · solo las reglas: $(lista "$(comm -13 <(echo "$LPS") <(echo "$RP"))")"
+  else
+    add "ESTADO DESCONOCIDO: el modelo no devolvio hallazgos en JSON valido; no hay deteccion fiable en esta ejecucion (ver informe completo)."
+  fi
+fi
+
+# --- Hallazgos en JSON (root:root 644) mediante el ayudante root; sin ellos no hay /secops_fix puerto N ---
+GUARDADO=0
+printf '%s\n' "${J[@]}" | jq -cs . | sudo -n /usr/local/lib/secops/secops-guardar-hallazgos "$TS" >/dev/null 2>>"$RAW" && GUARDADO=1
+# Propuestas de corrección: una por acción aplicable (sin repetir)
+PROP=$(printf '%s\n' "${J[@]}" | jq -r 'select(.accion != null) | .accion as $a |
+  if $a.tipo == "puerto" then "- `/secops_fix puerto \($a.parametro)` → `ufw deny \($a.parametro)/tcp` (\(.servicio))"
+  elif $a.tipo == "ufw-base" then "- `/secops_fix ufw-base` → `ufw allow 22/tcp; ufw default deny incoming; ufw enable`"
+  else empty end' | awk '!v[$0]++')
+
+# --- Modo reglas (v1): el LLM explica los hallazgos de las reglas (prompt corto) ---
+if [ "$DETECCION" = reglas ] && [ $SIN_LLM -eq 0 ]; then
+  # Prompt corto: solo puertos + hallazgos de las reglas (que ya resumen UFW, iptables, ftp-anon y auth.log).
+  # En CPU cada token cuesta: prefill ~30 tok/s y generacion ~13 tok/s con el 3B.
+  DATOS=$(printf 'PUERTOS ABIERTOS (host puerto servicio version):\n%s\n\nHALLAZGOS DE REGLAS:\n%s\n' \
+    "${PUERTOS:-ninguno}" "$(printf -- '- %s\n' "${H[@]}" | grep -v '^- OK:')")
+  SYS='Eres SecOps AI, analista de seguridad de una VM Ubuntu de laboratorio (solo se audita 127.0.0.1). Analiza SOLO los datos dados; no inventes puertos ni servicios. Contexto: SSH (22/tcp) es necesario para administrar la VM, no recomiendes cerrarlo (como mucho, limitarlo con el firewall); los HALLAZGOS DE REGLAS son fiables, explícalos. Responde en español, como máximo 5 viñetas de UNA línea cada una con el formato "- [NIVEL] hallazgo: por qué es un riesgo" (NIVEL = CRITICO/ALTO/MEDIO/BAJO). Termina con una línea "Recomendación:" con la acción más urgente. No ejecutes nada.'
+  NPRED=160; TEMP=0.2; FORMATO=null
+  # A Discord va la version filtrada (evita bucles del modelo pequeño); el informe crudo guarda la original.
+  consulta_llm && ANALISIS=$(/usr/local/lib/secops/filtrar-llm <<<"$ANALISIS")
+fi
+
+# --- Informe para Discord ---
+{
+  echo "**SecOps AI — /audit_network** ($(date '+%Y-%m-%d %H:%M'), $(( $(date +%s) - T0 )) s)"
+  echo "Objetivos: $(awk '/^Nmap scan report for/{print $NF}' <<<"$NMAP" | paste -sd' ' -) · Solo lectura: no se modificó nada."
+  echo; echo "**Puertos abiertos**"
+  echo '```'; printf '%s\n' "${PUERTOS:-ninguno}"; echo '```'
+  if [ "$DETECCION" = llm ]; then
+    echo "**Hallazgos detectados por el modelo** (\`$MODELO\`, ${TLLM} s · cada uno verificado contra la salida de nmap)"
+    printf -- '- %s\n' "${H[@]}"
+    if [ ${#DESC[@]} -gt 0 ]; then echo; echo "**Descartados por la verificación**"; printf -- '- %s\n' "${DESC[@]}"; fi
+    [ -n "$REC" ] && { echo; echo "**Recomendación del modelo:** $REC"; }
+    echo; echo "**Referencia: reglas fijas** (no se le dieron al modelo; sirven para evaluarlo)"
+    printf -- '- %s\n' "${REF_H[@]}"
+    [ -n "$COMP" ] && echo "Comparación por puerto → $COMP"
+  else
+    echo "**Hallazgos (reglas fijas)**"; printf -- '- %s\n' "${H[@]}"
+    echo; echo "**Análisis del modelo (orientativo; las reglas fijas mandan)** (\`$MODELO\`, ${TLLM} s)"; printf '%s\n' "$ANALISIS"
+  fi
+  if [ -n "$PROP" ]; then
+    echo; echo "**Correcciones propuestas** (escritura: requieren tu aprobación, no se aplican solas)"
+    printf '%s\n' "$PROP"
+    [ "$UFW_EST" = inactive ] && grep -q 'puerto' <<<"$PROP" &&
+      echo "Nota: UFW está apagado; la primera corrección también lo activa (allow 22/tcp + default deny), así que se cierran todos los puertos no permitidos."
+    if [ $GUARDADO -eq 1 ]; then
+      echo "Escribe el \`/secops_fix\` indicado (válido 15 min): te pediré confirmación con un botón antes de aplicar nada."
+    else
+      echo "⚠️ No se pudieron guardar los hallazgos: \`/secops_fix puerto N\` no estará disponible (ver informe completo)."
+    fi
+  fi
+  echo; echo "Informe completo: \`~/secops-auditorias/$TS.txt\`"
+} | sed -E 's/[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}/[REDACTADO]/g'   # nunca filtrar tokens

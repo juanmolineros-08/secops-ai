@@ -1,0 +1,29 @@
+// Canal Discord de SecOps AI. Sin secretos: el token se lee de ~/.openclaw/.env.
+// Allowlist: solo el servidor SecOps Lab y, dentro de él, solo el usuario autorizado.
+{
+  channels: {
+    discord: {
+      enabled: true,
+      token: { source: "env", provider: "default", id: "DISCORD_BOT_TOKEN" },
+      dmPolicy: "disabled",                // sin mensajes directos
+      // Sin comandos "APP" de Discord: /audit_network y /secops_fix se escriben como texto.
+      // Con los comandos nativos, las interacciones no llegaban al gateway ("la aplicación no ha respondido").
+      // Fuente: docs/tools/slash-commands.md (commands.native: false omite el registro en Discord).
+      commands: { native: false, nativeSkills: false },
+      groupPolicy: "allowlist",            // ignora cualquier servidor no listado
+      guilds: {
+        "__DISCORD_GUILD_ID__": {           // SecOps Lab
+          requireMention: false,           // responde sin @mención (servidor privado)
+          users: ["__DISCORD_USER_ID__"],  // único usuario autorizado (sin roles)
+        },
+      },
+      // Tarjetas de aprobación con botones (exec y plugin) en el canal de origen.
+      // Solo el aprobador listado puede pulsar; a otros Discord les muestra una negativa privada.
+      execApprovals: {
+        enabled: true,
+        approvers: ["__DISCORD_USER_ID__"],
+        target: "channel",                 // DMs están desactivados: la tarjeta sale en el canal
+      },
+    },
+  },
+}

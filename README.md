@@ -33,7 +33,7 @@ flowchart LR
 | `/secops_fix puerto N` | Propone cerrar el puerto N con UFW. Se valida (N entero, nunca 22, hallazgo CRÍTICO/ALTO/MEDIO expuesto en la última auditoría de ≤ 15 min) y aparece una tarjeta con botones que solo el usuario autorizado puede aprobar (caduca en 2 min). Toda decisión queda en `/var/log/secops-acciones.log`. |
 | `/secops_fix restaurar` | Con botón: `ufw --force reset` (borra las reglas y apaga UFW) para volver al estado inicial y repetir la demo. |
 
-Los comandos se **escriben como texto** en el canal (no desde el menú “APP” de Discord).
+Los comandos se **escriben como texto** en el canal: escribe el comando, pulsa **Esc** para cerrar el menú de autocompletado de Discord y luego **Enter**. Si eliges la sugerencia del menú “APP”, Discord la envía como comando nativo, que espera respuesta en 3 s: la auditoría tarda minutos y Discord muestra “La aplicación no ha respondido”.
 
 ## Resultados
 
@@ -77,7 +77,7 @@ El sufijo `-u` de los scripts indica que están pensados para la VM de la univer
 - CPU x86-64, sin GPU. Sin AVX2 el 7B tarda 2-4 min por auditoría; en el PC con AVX2 tardó ~1,5 min.
 - Una cuenta de Discord y un **bot propio** (paso 1).
 
-Dependencias que instala `secops-u.sh`: `curl nmap jq tmux ufw vsftpd` (apt), Ollama (instalador oficial), Node.js 24 (nodejs.org, verificado con SHA256), OpenClaw 2026.11.10 (npm) y los modelos `qwen2.5:3b` y `qwen2.5:7b-instruct-q4_K_M`.
+Antes de clonar hace falta `git` (`sudo apt-get install -y git`). Dependencias que instala `secops-u.sh`: `curl nmap jq tmux ufw vsftpd` (apt), Ollama (instalador oficial), Node.js 24 (nodejs.org, verificado con SHA256), OpenClaw 2026.11.10 (npm) y los modelos `qwen2.5:3b` y `qwen2.5:7b-instruct-q4_K_M`.
 
 ## Instalación paso a paso
 
@@ -86,9 +86,10 @@ Dependencias que instala `secops-u.sh`: `curl nmap jq tmux ufw vsftpd` (apt), Ol
 En *OAuth2 → URL Generator* marca `bot` con los permisos: Ver canales, Enviar mensajes, Leer historial, Insertar enlaces y Adjuntar archivos (**sin Administrador**), e invítalo a un servidor tuyo.
 Copia tres IDs con *Ajustes → Avanzado → Modo desarrollador* y clic derecho → *Copiar ID*: el del servidor, el de tu usuario y el del canal.
 
-**2. Clonar y configurar** (la ruta `~/secops-u` es la que esperan los scripts):
+**2. Clonar y configurar** (la ruta `~/secops-u` es la que esperan los scripts; Ubuntu no siempre trae `git`):
 ```bash
-git clone <URL-de-este-repositorio> ~/secops-u
+sudo apt-get install -y git
+git clone https://github.com/juanmolineros-08/secops-ai.git ~/secops-u
 cd ~/secops-u
 DISCORD_GUILD_ID=<id servidor> DISCORD_USER_ID=<tu id> DISCORD_CHANNEL_ID=<id canal> bash configurar.sh
 ```
@@ -114,7 +115,7 @@ bash demo-u-7b.sh
 bash botones-u.sh
 ```
 
-**7. Probar en Discord** (en el canal configurado, escribiendo el texto):
+**7. Probar en Discord** (en el canal configurado; cada comando: escribir → **Esc** → **Enter**):
 1. `/audit_network` → espera 2-4 min: FTP 21 **CRÍTICO**, CUPS 631 y HTTP 8080, con sus `/secops_fix puerto N`.
 2. `/secops_fix puerto 22` → rechazado (SSH). `/secops_fix puerto 9999` → rechazado (no está en la auditoría).
 3. `/secops_fix puerto 21` → **Denegar** → no se aplica. Repite → **Permitir una vez** → UFW activo (allow 22, deny entrante, deny 21).

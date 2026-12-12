@@ -5,6 +5,8 @@ Un LLM local (Qwen2.5 7B en Ollama) **detecta** los riesgos a partir de la salid
 
 Proyecto final de Énfasis 3 (Aplicaciones y Servicios Telemáticos) · Universidad del Cauca · diciembre de 2026 · Opción 2: SecOps AI.
 
+**Autores:** Juan David Molineros Reyes · Kevin Vernaza
+
 | Documento | Contenido |
 |---|---|
 | [`docs/arquitectura.md`](docs/arquitectura.md) | Diagramas de componentes, de secuencia (`/audit_network`, `/secops_fix`), mapa de controles de seguridad y puertos |
